@@ -1,0 +1,30 @@
+image:
+  pullPolicy: IfNotPresent
+  repository: linuxserver/ombi
+  tag: 4.53.10@sha256:d493ea6aeeb50f92e22c6c0c9ef70b630b0b2cc7446aa999b056631bb3c115cc
+mariadb:
+  architecture: standalone
+  auth:
+    database: ombi
+    password: ombi
+    username: ombi
+  enabled: false
+  primary:
+    persistence:
+      enabled: false
+persistence:
+  config:
+    enabled: true
+    mountPath: /config
+portal:
+  open:
+    enabled: true
+securityContext:
+  container:
+    readOnlyRootFilesystem: false
+service:
+  main:
+    ports:
+      main:
+        port: 3579
+        targetPort: 3579
