@@ -7,6 +7,8 @@ from typing import Dict, List, Optional, Tuple
 from urllib.parse import urljoin
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +28,10 @@ class VersionChecker(ABC):
     def __init__(self, timeout: int = 30):
         self.timeout = timeout
         self.session = requests.Session()
+        self.session.mount("https://", HTTPAdapter(max_retries=Retry(
+            total=3, backoff_factor=1, status_forcelist=(429, 500, 502, 503, 504),
+            allowed_methods={"HEAD", "GET"},
+        )))
 
     @abstractmethod
     def get_latest_version(

@@ -2,9 +2,7 @@ name: Update Helm Catalog
 
 on:
   schedule:
-    # Run every Friday night at approximately 10–11 PM Mountain Time (05:00 UTC Saturday).
-    - cron: '0 5 * * 6'
-  # Allow manual triggering
+    - cron: '17 5 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -12,47 +10,39 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write  # Ensure the workflow can push to main
+  contents: write
 
 jobs:
   update-catalog:
     name: Update Helm Catalog
     runs-on: ubuntu-latest
-    
+    timeout-minutes: 20
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
         with:
-          # Fetch all history for all branches and tags
-          fetch-depth: 0
-      
+          version: "0.6.2"
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
       - name: Configure Git
         run: |
           git config user.name "GitHub Actions"
           git config user.email "actions@github.com"
-      
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          version: "0.6.2"
-      
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version-file: ".python-version"
-      
-      - name: Install dependencies
-        working-directory: .updater
-        run: uv sync
-      
-      - name: Run update script
-        working-directory: .updater
-        run: uv run python update.py --skip-downgrades
-
-      # update.py creates one commit per changed chart.
+      - name: Test update and rollout rules
+        run: uv run --frozen python -m unittest discover -s .updater -v
+      - name: Check registries and generate chart commits
+        run: uv run --frozen python .updater/update.py --skip-downgrades --workers 4
+      - name: Validate generated catalog
+        run: uv run --frozen python -m unittest discover -s .updater -v
       - name: Publish chart commits
         if: github.ref == 'refs/heads/main'
         run: |
           git diff --exit-code HEAD
-          git log --oneline origin/main..HEAD
+          git log --oneline "${{ github.sha }}..HEAD"
           git push origin HEAD:refs/heads/main
+      - name: Flag failed catalog run
+        if: failure()
+        run: |
+          echo "::error::Catalog run failed. Check the registry summary and failing step."
+          echo "### Catalog run failed. Check the step logs before deploying." >> "$GITHUB_STEP_SUMMARY"

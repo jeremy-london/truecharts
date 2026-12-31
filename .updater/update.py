@@ -123,7 +123,7 @@ def validate_tag_exists(repository: str, tag: str) -> bool:
             checker._get_manifest(*image.split("/", 1), tag)
         elif repository.startswith("oci.trueforge.org/"):
             path = repository.split("/", 1)[1]
-            requests.head(
+            checkers["dockerhub"].session.head(
                 f"https://oci.trueforge.org/v2/{path}/manifests/{tag}",
                 timeout=30, allow_redirects=True,
             ).raise_for_status()
@@ -457,7 +457,6 @@ def check_version(app, skip_downgrades: bool = False):
         local_num
         and remote_num
         and remote_num < local_num
-        and local_tag_valid
         and skip_downgrades
     ):
         logger.warning(
@@ -604,6 +603,8 @@ if __name__ == "__main__":
             continue
         candidate_apps.append(app)
 
+    if not candidate_apps or selected_apps - {a["name"] for a in candidate_apps}:
+        parser.error("Unknown or empty application selection")
     results = {}
 
     def run_check(app):
@@ -614,7 +615,7 @@ if __name__ == "__main__":
             )
             return app_name, app_train, need_update, old_version, new_version, None
         except Exception as e:
-            return app_name, app_train, None, None, None, str(e)
+            return app_name, app_train, None, None, None, str(e) or type(e).__name__
 
     if workers == 1 or len(candidate_apps) <= 1:
         for app in candidate_apps:
@@ -641,6 +642,13 @@ if __name__ == "__main__":
                     err,
                 )
 
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a") as report:
+            print("## Registry checks\n\n| Application | Current | Result |\n|---|---|---|", file=report)
+            for (_, name), (changed, old, new, error) in sorted(results.items()):
+                current = old.human_version if old else "—"
+                result = "Failed" if error else new.human_version if changed else "Unchanged"
+                print(f"| {name} | {current} | {result} |", file=report)
     failed = False
     for app in candidate_apps:
         app_name, app_train = app["name"], app["train"]
