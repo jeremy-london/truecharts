@@ -7,6 +7,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 import yaml
+import requests
 import re
 import copy
 import subprocess
@@ -109,20 +110,32 @@ def validate_tag_exists(repository: str, tag: str) -> bool:
     if cache_key in _tag_validation_cache:
         return _tag_validation_cache[cache_key]
     checker, image = _checker_for_repository(repository)
-    if not checker or not image:
-        logger.debug(
-            "Skipping tag validation for unsupported repository format: %s", repository
-        )
-        _tag_validation_cache[cache_key] = True
-        return True
     try:
-        checker.get_latest_version(image=image, label=tag)
-        _tag_validation_cache[cache_key] = True
-        return True
-    except Exception as e:
-        logger.error("Tag validation failed for %s:%s (%s)", repository, tag, e)
+        if isinstance(checker, DockerHubChecker):
+            if "/" not in image:
+                image = f"library/{image}"
+            response = checker.session.get(
+                f"{checker.base_url}repositories/{image}/tags/{tag}",
+                timeout=checker.timeout,
+            )
+            response.raise_for_status()
+        elif isinstance(checker, GHCRChecker):
+            checker._get_manifest(*image.split("/", 1), tag)
+        elif repository.startswith("oci.trueforge.org/"):
+            path = repository.split("/", 1)[1]
+            requests.head(
+                f"https://oci.trueforge.org/v2/{path}/manifests/{tag}",
+                timeout=30, allow_redirects=True,
+            ).raise_for_status()
+        else:
+            raise ValueError(f"Unsupported repository: {repository}")
+    except requests.HTTPError as exc:
+        if exc.response.status_code != 404:
+            raise
         _tag_validation_cache[cache_key] = False
         return False
+    _tag_validation_cache[cache_key] = True
+    return True
 
 
 def _semverish_tuple(tag: str):
@@ -308,13 +321,12 @@ def check_version(app, skip_downgrades: bool = False):
     remote_image_version = checker.get_latest_version(
         image=image_ref, label=app["check_ver"].get("anchor_tag", None)
     )
-    remote_tags, remote_digest = remote_image_version.tags, remote_image_version.digest
+    remote_tags = remote_image_version.tags
     source_tag, remote_app_version = parse_version(
         remote_tags,
         app["check_ver"].get("version_matcher", None),
         app["check_ver"].get("version_rewriter", None),
     )
-    source_tag_overridden_by_chart_repo = False
     latest_source_tag, latest_source_app_version = find_latest_semverish_tag(
         source_repository
     )
@@ -364,7 +376,6 @@ def check_version(app, skip_downgrades: bool = False):
             )
             source_tag = latest_repo_tag
             remote_app_version = latest_repo_app_version
-            source_tag_overridden_by_chart_repo = True
     if re.fullmatch(r"\d+", source_tag):
         major_minor = find_latest_major_minor_version(image_repository, int(source_tag))
         if major_minor:
@@ -379,38 +390,6 @@ def check_version(app, skip_downgrades: bool = False):
     if tag_prefix and not remote_tag.startswith(tag_prefix):
         remote_tag = f"{tag_prefix}{remote_tag}"
     use_digest = app["check_ver"].get("use_digest", True)
-    validated_digest = None
-    if use_digest and remote_digest and not source_tag_overridden_by_chart_repo:
-        try:
-            # Validate digest with a real source-registry tag for this image.
-            tag_image_version = checker.get_latest_version(
-                image=image_ref, label=source_tag
-            )
-            if tag_image_version.digest == remote_digest:
-                validated_digest = remote_digest
-            else:
-                logger.warning(
-                    "Digest mismatch for %s/%s tag %s: expected %s got %s. Falling back to tag-only update.",
-                    app_train,
-                    app_name,
-                    source_tag,
-                    remote_digest,
-                    tag_image_version.digest,
-                )
-        except Exception as e:
-            logger.warning(
-                "Unable to validate digest for %s/%s tag %s (%s). Falling back to tag-only update.",
-                app_train,
-                app_name,
-                source_tag,
-                e,
-            )
-    elif use_digest and remote_digest and source_tag_overridden_by_chart_repo:
-        logger.debug(
-            "Skipping digest validation for %s/%s because selected tag comes from chart repository tags.",
-            app_train,
-            app_name,
-        )
     if (
         remote_app_version in {"", "unknown"}
         or not re.search(r"\d", remote_app_version)
@@ -441,21 +420,15 @@ def check_version(app, skip_downgrades: bool = False):
         )
         remote_tag = fallback_tag
         remote_app_version = fallback_app_version
-        if use_digest:
-            repo_checker, repo_image = _checker_for_repository(image_repository)
-            if repo_checker and repo_image:
-                try:
-                    validated_digest = repo_checker.get_latest_version(
-                        image=repo_image, label=remote_tag
-                    ).digest
-                except Exception as e:
-                    logger.warning(
-                        "Unable to retrieve digest for fallback tag %s on %s (%s). Falling back to tag-only update.",
-                        remote_tag,
-                        image_repository,
-                        e,
-                    )
-                    validated_digest = None
+    # Pin the final chart tag, including same-version rebuilds.
+    validated_digest = None
+    if use_digest:
+        repo_checker, repo_image = _checker_for_repository(image_repository)
+        validated_digest = repo_checker.get_latest_version(
+            image=repo_image, label=remote_tag
+        ).digest
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", validated_digest or ""):
+            raise ValueError(f"Invalid digest for {image_repository}:{remote_tag}")
     remote_version = ChartVersion(
         version=increment_version(local_version.version),
         app_version=remote_app_version,
@@ -668,10 +641,12 @@ if __name__ == "__main__":
                     err,
                 )
 
+    failed = False
     for app in candidate_apps:
         app_name, app_train = app["name"], app["train"]
         need_update, old_version, new_version, err = results[(app_train, app_name)]
         if err:
+            failed = True
             e = err
             logger.error("Skipping %s/%s: %s", app_train, app_name, e)
             continue
@@ -765,6 +740,8 @@ if __name__ == "__main__":
         else:
             logger.info(f"No update needed for {app_name} in {app_train}")
 
+    if failed:
+        sys.exit(1)
     if args.dry_run:
         logger.info(
             "Dry run complete. No files were modified and no commits were created."

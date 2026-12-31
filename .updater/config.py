@@ -41,6 +41,19 @@ def build_catalog_version_matcher(
 
 APPS = [
     {
+        "name": "cloudflared",
+        "train": "stable",
+        "check_ver": {
+            "type": "dockerhub",
+            "package_owner": "cloudflare",
+            "package_name": "cloudflared",
+            "anchor_tag": "latest",
+            "version_matcher": r"^\d{4}\.\d+\.\d+$",
+            "allow_latest_semver_override": False,
+            "use_digest": True,
+        },
+    },
+    {
         "name": "bazarr",
         "train": "stable",
         "check_ver": {
@@ -130,7 +143,7 @@ APPS = [
             "anchor_tag": "latest",
             "version_matcher": build_catalog_version_matcher("stable", "ombi"),
             "version_rewriter": "{}",
-            "use_digest": False,
+            "use_digest": True,
         },
     },
     {
@@ -243,8 +256,10 @@ APPS = [
             "type": "dockerhub",
             "package_owner": "louislam",
             "package_name": "uptime-kuma",
-            "anchor_tag": "latest",
-            "version_matcher": build_catalog_version_matcher("stable", "uptime-kuma"),
+            # Docker Hub's latest alias still points at v1.
+            "anchor_tag": "2",
+            "allow_latest_semver_override": False,
+            "version_matcher": r"^2\.\d+\.\d+$",
             "version_rewriter": "{}",
             "use_digest": False,
         },

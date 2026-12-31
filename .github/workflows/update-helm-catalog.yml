@@ -47,15 +47,12 @@ jobs:
       
       - name: Run update script
         working-directory: .updater
-        run: uv run python update.py
-        continue-on-error: false
-      
-      - name: Commit and push changes to main
+        run: uv run python update.py --skip-downgrades
+
+      # update.py creates one commit per changed chart.
+      - name: Publish chart commits
+        if: github.ref == 'refs/heads/main'
         run: |
-          git add -A
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: update helm catalog"
-            git push origin main
-          else
-            echo "No changes to commit"
-          fi
+          git diff --exit-code HEAD
+          git log --oneline origin/main..HEAD
+          git push origin HEAD:refs/heads/main
